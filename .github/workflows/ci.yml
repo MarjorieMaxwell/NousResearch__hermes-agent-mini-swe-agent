@@ -31,120 +31,111 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # ─────────────────────────────────────────────────────────────────────
-  # detect: run the classifier once. Every downstream job reads its outputs
-  # to decide whether to run. On push/dispatch the classifier fails open
-  # (all lanes true) so post-merge validation is never weakened.
-  # ─────────────────────────────────────────────────────────────────────
   detect:
     name: Detect affected areas
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     outputs:
-      python: ${{ steps.classify.outputs.python }}
-      frontend: ${{ steps.classify.outputs.frontend }}
-      site: ${{ steps.classify.outputs.site }}
-      scan: ${{ steps.classify.outputs.scan }}
-      deps: ${{ steps.classify.outputs.deps }}
-      npm_lock: ${{ steps.classify.outputs.npm_lock }}
-      docker_meta: ${{ steps.classify.outputs.docker_meta }}
-      mcp_catalog: ${{ steps.classify.outputs.mcp_catalog }}
-      ci_review: ${{ steps.classify.outputs.ci_review }}
-      ci_review_files: ${{ steps.classify.outputs.ci_review_files }}
+      python: ${{ steps.detect.outputs.python }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      site: ${{ steps.detect.outputs.site }}
+      scan: ${{ steps.detect.outputs.scan }}
+      deps: ${{ steps.detect.outputs.deps }}
+      npm_lock: ${{ steps.detect.outputs.npm_lock }}
+      docker_meta: ${{ steps.detect.outputs.docker_meta }}
+      mcp_catalog: ${{ steps.detect.outputs.mcp_catalog }}
+      ci_review: ${{ steps.detect.outputs.ci_review }}
+      ci_review_files: ${{ steps.detect.outputs.ci_review_files }}
       event_name: ${{ github.event_name }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - name: Detect affected areas
-        id: classify
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Detect change categories
+        id: detect
         uses: ./.github/actions/detect-changes
         with:
-          github-token: ${{ github.token }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
-  # ─────────────────────────────────────────────────────────────────────
-  # Lane-gated sub-workflows. Each runs in parallel after detect finishes.
-  # Skipped workflows (if condition is false) don't spin up runners.
-  # ─────────────────────────────────────────────────────────────────────
   tests:
     name: Python tests
     needs: detect
-    if: needs.detect.outputs.python == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.python == 'true'
     uses: ./.github/workflows/tests.yml
     with:
       slice_count: 8
 
   lint:
-    name: Python lints
+    name: Python static checks
     needs: detect
-    if: needs.detect.outputs.python == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.python == 'true'
     uses: ./.github/workflows/lint.yml
     with:
       event_name: ${{ needs.detect.outputs.event_name }}
 
   js-tests:
-    name: JS & TS checks
+    name: JS/TS checks
     needs: detect
-    if: needs.detect.outputs.frontend == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.frontend == 'true'
     uses: ./.github/workflows/js-tests.yml
 
   e2e-desktop:
-    name: Desktop E2E
+    name: Desktop end-to-end checks
     needs: detect
-    if: needs.detect.outputs.python == 'true' || needs.detect.outputs.frontend == 'true'
+    if: needs.detect.result == 'success' && (needs.detect.outputs.python == 'true' || needs.detect.outputs.frontend == 'true')
     uses: ./.github/workflows/e2e-desktop.yml
 
   docs-site:
-    name: Docs Site
+    name: Documentation site checks
     needs: detect
-    if: needs.detect.outputs.site == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.site == 'true'
     uses: ./.github/workflows/docs-site-checks.yml
 
   history-check:
-    name: Deny unrelated histories
+    name: Branch history relatedness
     needs: detect
-    if: needs.detect.outputs.event_name == 'pull_request'
+    if: needs.detect.result == 'success' && needs.detect.outputs.event_name == 'pull_request'
     uses: ./.github/workflows/history-check.yml
 
   contributor-check:
-    name: Check contributors
+    name: Contributor attribution check
     needs: detect
-    if: needs.detect.outputs.python == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.python == 'true'
     uses: ./.github/workflows/contributor-check.yml
 
   uv-lockfile:
-    name: Check uv.lock
+    name: Python dependency lockfile consistency
     needs: detect
+    if: needs.detect.result == 'success'
     uses: ./.github/workflows/uv-lockfile-check.yml
 
   infographic-check:
-    name: Check no committed infographics
+    name: Pull request infographic check
     needs: detect
+    if: needs.detect.result == 'success'
     uses: ./.github/workflows/infographic-check.yml
 
   lockfile-diff:
-    name: package-lock.json diff
+    name: Locked dependency semantic diff
     needs: detect
-    if: needs.detect.outputs.event_name == 'pull_request' && needs.detect.outputs.npm_lock == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.event_name == 'pull_request' && needs.detect.outputs.npm_lock == 'true'
     uses: ./.github/workflows/lockfile-diff.yml
 
   docker-lint:
-    name: Lint Docker scripts
+    name: Container build input checks
     needs: detect
-    if: needs.detect.outputs.docker_meta == 'true'
+    if: needs.detect.result == 'success' && needs.detect.outputs.docker_meta == 'true'
     uses: ./.github/workflows/docker-lint.yml
 
   docker:
-    name: Build&Test Docker image
+    name: Container image build and tests
     needs: detect
-    # Trusted main pushes run docker.yml directly so its container-publish
-    # environment secrets never cross this reusable-workflow call. PR runs
-    # remain build/test-only and secret-free.
-    if: needs.detect.outputs.event_name == 'pull_request' && (needs.detect.outputs.python == 'true' || needs.detect.outputs.frontend == 'true' || needs.detect.outputs.docker_meta == 'true')
+    if: needs.detect.result == 'success' && needs.detect.outputs.event_name == 'pull_request' && (needs.detect.outputs.python == 'true' || needs.detect.outputs.frontend == 'true' || needs.detect.outputs.docker_meta == 'true')
     uses: ./.github/workflows/docker.yml
 
   supply-chain:
-    name: Supply-chain scan
+    name: Supply-chain review
     needs: detect
-    if: needs.detect.outputs.event_name == 'pull_request' && (needs.detect.outputs.scan == 'true' || needs.detect.outputs.deps == 'true')
+    if: needs.detect.result == 'success' && needs.detect.outputs.event_name == 'pull_request' && (needs.detect.outputs.scan == 'true' || needs.detect.outputs.deps == 'true')
     uses: ./.github/workflows/supply-chain-audit.yml
     with:
       event_name: ${{ needs.detect.outputs.event_name }}
@@ -152,7 +143,7 @@ jobs:
       deps: ${{ needs.detect.outputs.deps == 'true' }}
 
   review-labels:
-    name: Review label gate
+    name: Maintainer review-label gate
     needs: [detect, supply-chain]
     if: always() && needs.detect.outputs.event_name == 'pull_request' && (needs.detect.outputs.ci_review == 'true' || needs.detect.outputs.mcp_catalog == 'true' || needs.supply-chain.outputs.critical_findings == 'true')
     uses: ./.github/workflows/review-labels.yml
@@ -163,238 +154,191 @@ jobs:
       supply_chain: ${{ needs.supply-chain.outputs.critical_findings == 'true' }}
 
   osv-scanner:
-    name: OSV scan
+    name: Locked-dependency vulnerability check
     uses: ./.github/workflows/osv-scanner.yml
 
-  # ─────────────────────────────────────────────────────────────────────
-  # Live-updating PR review comment.
-  #
-  # A single ``comment-live`` job polls the GitHub Actions API every 15s
-  # for job statuses in this run, re-assembles the review comment from
-  # whatever results are available, and upserts it via the
-  # ``<!-- hermes-ci-review-bot -->`` marker.
-  #
-  # When the visible job set goes quiet, the poller waits 10 seconds and polls
-  # once more so downstream jobs created by an aggregate gate get included.
-  # ─────────────────────────────────────────────────────────────────────
   comment-live:
     name: CI review comment (live)
     needs: [detect, review-labels, lockfile-diff, supply-chain, osv-scanner, uv-lockfile, history-check, contributor-check, e2e-desktop]
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
     runs-on: ubuntu-latest
-    timeout-minutes: 40
     steps:
-      - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Checkout comment tooling from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
 
-      - name: Run live comment poller
+      - name: Merge review statuses
+        env:
+          REVIEW_LABELS_STATUS: ${{ needs.review-labels.outputs.review_status }}
+          LOCKFILE_DIFF_STATUS: ${{ needs.lockfile-diff.outputs.review_status }}
+          SUPPLY_CHAIN_STATUS: ${{ needs.supply-chain.outputs.review_status }}
+          UV_LOCKFILE_STATUS: ${{ needs.uv-lockfile.outputs.review_status }}
+          HISTORY_CHECK_STATUS: ${{ needs.history-check.outputs.review_status }}
+          CONTRIBUTOR_CHECK_STATUS: ${{ needs.contributor-check.outputs.review_status }}
+          E2E_DESKTOP_STATUS: ${{ needs.e2e-desktop.outputs.review_status }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          statuses = []
+          for key in (
+              "REVIEW_LABELS_STATUS",
+              "LOCKFILE_DIFF_STATUS",
+              "SUPPLY_CHAIN_STATUS",
+              "UV_LOCKFILE_STATUS",
+              "HISTORY_CHECK_STATUS",
+              "CONTRIBUTOR_CHECK_STATUS",
+              "E2E_DESKTOP_STATUS",
+          ):
+              raw = os.environ.get(key, "")
+              if not raw:
+                  continue
+              try:
+                  parsed = json.loads(raw)
+              except (TypeError, ValueError):
+                  continue
+              if not isinstance(parsed, list):
+                  continue
+              statuses.extend(item for item in parsed if item)
+
+          with open("review-statuses.json", "w", encoding="utf-8") as fh:
+              json.dump(statuses, fh)
+          PY
+
+      - name: Continuously update the unified review comment
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          # Commit info for the review comment header.
           COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
-          COMMIT_MESSAGE: ${{ github.event.pull_request.head.commit.message }}
-          COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/pull/${{ github.event.pull_request.number }}/commits/${{ github.event.pull_request.head.sha }}
-          # Structured review statuses from workflow_call jobs.
-          # Each job outputs a JSON array of {source, results: [...]} objects
-          # that the assembler renders directly — no hardcoded job-name
-          # matching. We merge all available outputs into one array.
-          REVIEW_STATUSES: ${{ toJSON(needs.*.outputs.review_status) }}
+          COMMIT_MESSAGE: ${{ github.event.pull_request.title }}
+          COMMIT_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          set -uo pipefail
+          python3 scripts/ci/live_comment.py --review-statuses-file review-statuses.json
 
-          # REVIEW_STATUSES is a JSON array of strings (some may be empty
-          # when a job was skipped). Parse each string and merge into one
-          # flat array for the assembler.
-          python3 - <<'PYEOF'
-          import json, os, sys
-
-          raw = os.environ.get("REVIEW_STATUSES", "")
-          merged = []
-          if raw:
-              try:
-                  arr = json.loads(raw)
-              except (json.JSONDecodeError, TypeError):
-                  arr = []
-              for item in arr:
-                  if not item:
-                      continue
-                  try:
-                      statuses = json.loads(item)
-                  except (json.JSONDecodeError, TypeError):
-                      continue
-                  if isinstance(statuses, list):
-                      merged.extend(statuses)
-
-          # Write merged array to a temp file the poller reads.
-          with open("/tmp/review_statuses.json", "w") as f:
-              json.dump(merged, f)
-          print(f"Merged {len(merged)} review status entries")
-          PYEOF
-
-          python3 scripts/ci/live_comment.py \
-            --interval 15 \
-            --timeout 2100 \
-            --review-statuses-file /tmp/review_statuses.json
-
-  # ─────────────────────────────────────────────────────────────────────
-  # Gate: runs after everything. ``if: always()`` ensures it reports a
-  # status even when some deps were skipped. Only actual ``failure``
-  # results cause it to fail; ``skipped`` is treated as success.
-  #
-  # Branch protection should require ONLY this check.
-  #
-  # Outputs ``needs-json`` — a compact ``{job_name: result}`` dict — so
-  # the live comment poller can list failed jobs in the PR comment.
-  # ─────────────────────────────────────────────────────────────────────
   all-checks-pass:
     name: All required checks pass
-    needs:
-      - detect
-      - tests
-      - lint
-      - js-tests
-      - e2e-desktop
-      - docs-site
-      - history-check
-      - contributor-check
-      - uv-lockfile
-      - lockfile-diff
-      - docker-lint
-      - supply-chain
-      - review-labels
-      - osv-scanner
-      # comment-live is a polling job — it doesn't block the gate.
-      # we don't require docker to pass rn because it's so slow lol
-      # - docker
+    needs: [detect, tests, lint, js-tests, e2e-desktop, docs-site, history-check, contributor-check, uv-lockfile, lockfile-diff, docker-lint, supply-chain, review-labels, osv-scanner]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     outputs:
-      needs-json: ${{ steps.evaluate.outputs.needs-json }}
+      needs_json: ${{ steps.results.outputs.needs_json }}
     steps:
-      - name: Evaluate job results
-        id: evaluate
+      - name: Record aggregated job results
+        id: results
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          echo "$NEEDS" | python3 -c "
-          import json, sys
-          needs = json.load(sys.stdin)
-          # Emit compact {job_name: result} for the comment assembler.
-          compact = {name: info['result'] for name, info in needs.items()}
-          print(f'needs-json={json.dumps(compact)}')
-          with open('$GITHUB_OUTPUT', 'a') as f:
-              f.write(f'needs-json={json.dumps(compact)}\n')
-          failed = [name for name, info in needs.items() if info['result'] == 'failure']
-          for name, info in sorted(needs.items()):
-              result = info['result']
-              icon = '✅' if result in ('success', 'skipped') else '❌'
-              print(f'{icon} {name}: {result}')
-          if failed:
-              print(f'::error::{len(failed)} job(s) failed: {\", \".join(failed)}')
-              sys.exit(1)
-          print('All checks passed (or were skipped)')
-          "
+          python3 - <<'PY'
+          import json
+          import os
 
-  # ─────────────────────────────────────────────────────────────────────
-  # CI timing report: collect per-job/step durations from the GitHub API,
-  # cache them on main (as a baseline), and on PRs generate an HTML diff
-  # report with a gantt chart + per-step breakdown. The report is uploaded
-  # as an artifact and a markdown summary is written to $GITHUB_STEP_SUMMARY.
-  #
-  # The live comment poller can read the standalone review-status artifact
-  # after the HTML report is uploaded, so its link points straight at that report.
-  # ─────────────────────────────────────────────────────────────────────
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          results = {
+              name: details.get("result", "")
+              for name, details in needs.items()
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("needs_json=" + json.dumps(results, separators=(",", ":")) + "\n")
+          PY
+
+      - name: Fail only on explicit failed checks
+        env:
+          NEEDS_JSON: ${{ steps.results.outputs.needs_json }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["NEEDS_JSON"])
+          failed = sorted(name for name, result in results.items() if result == "failure")
+          if failed:
+              print("::error::Required CI checks failed: " + ", ".join(failed))
+              sys.exit(1)
+          print("No required CI checks failed; skipped and cancelled checks do not fail the gate.")
+          PY
+
   ci-timings:
-    name: CI timing report
+    name: CI timing comparison report
     needs: [all-checks-pass, docker]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Restore baseline cache (PR only)
+      - name: Restore most recent main-branch timing baseline
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: ci-timings-baseline.json
-          # Prefix-match: exact key will never hit (run_id differs), so
-          # restore-keys finds the most recent baseline from main.
-          key: ci-timings-baseline-never-exact
+          key: ci-timings-baseline-${{ github.run_id }}
           restore-keys: |
             ci-timings-baseline-
 
-      - name: Collect timings and generate report
+      - name: Generate CI timing comparison report
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/ci/timings_report.py \
-            --baseline ci-timings-baseline.json \
             --output ci-timings-report.html \
             --json-out ci-timings.json \
             --summary-out ci-timings-summary.md
 
-      - name: Upload HTML report
-        # Advisory report — artifact-service blips must not fail the job.
+      - name: Upload HTML timing report
+        id: upload-report
+        if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        id: ci-timings-html
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-timings-report
           path: ci-timings-report.html
-          retention-days: 14
+          if-no-files-found: ignore
 
-      - name: Build linked review status
-        if: hashFiles('ci-timings.json') != ''
+      - name: Generate timing review status
+        if: always() && hashFiles('ci-timings.json') != ''
         env:
-          CI_TIMINGS_REPORT_URL: ${{ steps.ci-timings-html.outputs.artifact-url }}
+          CI_TIMINGS_REPORT_URL: ${{ steps.upload-report.outputs.artifact-url }}
         run: |
           python3 scripts/ci/timings_report.py \
             --from-json ci-timings.json \
-            --baseline ci-timings-baseline.json \
-            --review-status-out review-status.json \
-            --review-status-only
+            --review-status-only \
+            --review-status-out review-status.json
 
-      - name: Upload review status
-        if: hashFiles('review-status.json') != ''
+      - name: Upload timing review status
+        if: always() && hashFiles('review-status.json') != ''
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-timings-review-status
           path: review-status.json
-          retention-days: 14
+          if-no-files-found: ignore
 
-      - name: Output summary
+      - name: Write timing report to run summary
+        if: always() && hashFiles('ci-timings-summary.md') != ''
         env:
-          REPORT_URL: ${{ steps.ci-timings-html.outputs.artifact-url}}
+          REPORT_URL: ${{ steps.upload-report.outputs.artifact-url }}
         run: |
           {
-            echo "# CI Timing report"
-            echo "[View the full interactive report]($REPORT_URL)"
+            echo "## CI Timing Comparison Report"
+            if [ -n "$REPORT_URL" ]; then
+              echo ""
+              echo "Full report: $REPORT_URL"
+            fi
+            echo ""
+            cat ci-timings-summary.md
           } >> "$GITHUB_STEP_SUMMARY"
-          cat ci-timings-summary.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Save baseline cache (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          # Degraded runs (API rate-limited) produce no ci-timings.json —
-          # skip rather than fail, and never cache an empty baseline.
-          if [ -f ci-timings.json ]; then
-            cp ci-timings.json ci-timings-baseline.json
-          else
-            echo "No timings JSON this run — skipping baseline update"
-          fi
+      - name: Prepare main-branch timing baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('ci-timings.json') != ''
+        run: cp ci-timings.json ci-timings-baseline.json
 
-      - name: Upload baseline to cache (main only)
+      - name: Save main-branch timing baseline
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('ci-timings-baseline.json') != ''
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
